@@ -9,6 +9,7 @@
 //     /<TORRENT_SECRET>/<infoHash>/...   and   /<TORRENT_SECRET>/create
 // - /healthz for Render health checks / wake-up pings
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
@@ -38,9 +39,7 @@ engine.on('exit', (code) => { console.error('engine exited', code); process.exit
 // Apply torrent settings tuned for 512MB RAM once the engine is up.
 async function tune(attempt = 0) {
   try {
-    const r = await fetch('http://127.0.0.1:11470/settings', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const r = await postJson('http://127.0.0.1:11470/settings', {
         cacheSize: 2147483648,          // 2GB ephemeral cache
         btMaxConnections: 100,          // fewer peers = less RAM
         btHandshakeTimeout: 15000,
@@ -48,10 +47,9 @@ async function tune(attempt = 0) {
         btDownloadSpeedSoftLimit: 52428800,
         btDownloadSpeedHardLimit: 104857600,
         transcodeConcurrency: 1,
-      }),
     });
-    if (r.ok) return console.log('engine tuned');
-    throw new Error('settings ' + r.status);
+    if (r >= 200 && r < 300) return console.log('engine tuned');
+    throw new Error('settings ' + r);
   } catch (e) {
     if (attempt < 30) setTimeout(() => tune(attempt + 1), 1000);
     else console.error('tune failed', e.message);
@@ -99,6 +97,20 @@ const server = http.createServer((req, res) => {
   });
   req.pipe(upReq);
 });
+function postJson(url, obj) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify(obj);
+    const req = http.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } },
+      res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject); req.end(body);
+  });
+}
+function httpsGet(url) {
+  return new Promise((resolve, reject) => {
+    https.get(url, res => { let n = 0; res.on('data', c => n += c.length); res.on('end', () => resolve({ status: res.statusCode, bytes: n })); })
+      .on('error', reject);
+  });
+}
 // Fixed-target network diagnostics (secret-gated): can this host do
 // UDP tracker announces, TCP peer connects, HTTPS tracker announces?
 async function diag(res) {
@@ -123,8 +135,8 @@ async function diag(res) {
     const q = new URLSearchParams({ peer_id: '-VIC0001-12345678901', port: '6881', uploaded: '0', downloaded: '0', left: '1000000', compact: '1', event: 'started' });
     const u = 'https://tracker.tamersunion.org:443/announce?info_hash=' +
       [...ih].map(b => '%' + b.toString(16).padStart(2, '0')).join('') + '&' + q;
-    const r = await withTimeout(fetch(u), 8000);
-    out.httpsTracker = typeof r === 'string' ? r : ('http ' + r.status + ' ' + (await r.arrayBuffer()).byteLength + ' bytes');
+    const r = await withTimeout(httpsGet(u), 8000);
+    out.httpsTracker = typeof r === 'string' ? r : ('http ' + r.status + ' ' + r.bytes + ' bytes');
   } catch (e) { out.httpsTracker = 'err ' + e.message; }
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(out));
