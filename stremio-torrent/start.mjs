@@ -9,6 +9,9 @@
 //     /<TORRENT_SECRET>/<infoHash>/...   and   /<TORRENT_SECRET>/create
 // - /healthz for Render health checks / wake-up pings
 import http from 'node:http';
+import net from 'node:net';
+import dgram from 'node:dgram';
+import dns from 'node:dns/promises';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 
@@ -72,6 +75,7 @@ const server = http.createServer((req, res) => {
   }
   const path = url.pathname.slice(prefix.length) + url.search;
   const bare = url.pathname.slice(prefix.length);
+  if (bare === '/diag') return diag(res);
   if (!TORRENT_PATH.test(bare) && bare !== '/create' && bare !== '/stats.json') {
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     return res.end('not found');
@@ -95,6 +99,36 @@ const server = http.createServer((req, res) => {
   });
   req.pipe(upReq);
 });
+// Fixed-target network diagnostics (secret-gated): can this host do
+// UDP tracker announces, TCP peer connects, HTTPS tracker announces?
+async function diag(res) {
+  const out = {};
+  const withTimeout = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r('timeout'), ms))]);
+  try { out.dns = await withTimeout(dns.lookup('tracker.opentrackr.org'), 5000); } catch (e) { out.dns = 'err ' + e.code; }
+  out.udpTracker = await withTimeout(new Promise(resolve => {
+    const sock = dgram.createSocket('udp4');
+    const buf = Buffer.alloc(16);
+    buf.writeUInt32BE(0x417, 0); buf.writeUInt32BE(0x27101980, 4);
+    buf.writeUInt32BE(0, 8); buf.writeUInt32BE(0x12345678, 12);
+    sock.on('message', m => { resolve('reply ' + m.length + ' bytes action=' + m.readUInt32BE(0)); sock.close(); });
+    sock.on('error', e => { resolve('err ' + e.code); sock.close(); });
+    sock.send(buf, 1337, 'tracker.opentrackr.org', e => { if (e) resolve('send err ' + e.code); });
+  }), 6000);
+  out.tcp = await withTimeout(new Promise(resolve => {
+    const s = net.connect(80, 'example.com', () => { resolve('connected'); s.destroy(); });
+    s.on('error', e => resolve('err ' + e.code));
+  }), 6000);
+  try {
+    const ih = Buffer.from('08ada5a7a618a8f761ddb92c825b48f58773f804', 'hex');
+    const q = new URLSearchParams({ peer_id: '-VIC0001-12345678901', port: '6881', uploaded: '0', downloaded: '0', left: '1000000', compact: '1', event: 'started' });
+    const u = 'https://tracker.tamersunion.org:443/announce?info_hash=' +
+      [...ih].map(b => '%' + b.toString(16).padStart(2, '0')).join('') + '&' + q;
+    const r = await withTimeout(fetch(u), 8000);
+    out.httpsTracker = typeof r === 'string' ? r : ('http ' + r.status + ' ' + (await r.arrayBuffer()).byteLength + ' bytes');
+  } catch (e) { out.httpsTracker = 'err ' + e.message; }
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(out));
+}
 server.headersTimeout = 0;
 server.requestTimeout = 0;
 server.keepAliveTimeout = 75000;
