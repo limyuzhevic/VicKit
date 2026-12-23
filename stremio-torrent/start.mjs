@@ -8,13 +8,14 @@
 // - Exposes ONLY torrent paths on $PORT behind a secret path:
 //     /<TORRENT_SECRET>/<infoHash>/...   and   /<TORRENT_SECRET>/create
 // - /healthz for Render health checks / wake-up pings
-import http from 'node:http';
-import https from 'node:https';
-import net from 'node:net';
-import dgram from 'node:dgram';
-import dns from 'node:dns/promises';
-import { spawn } from 'node:child_process';
-import fs from 'node:fs';
+import http from 'http';
+import https from 'https';
+import net from 'net';
+import dgram from 'dgram';
+import dnsModule from 'dns';
+const dns = dnsModule.promises;
+import { spawn } from 'child_process';
+import fs from 'fs';
 
 const PORT = process.env.PORT || 10000;
 const SECRET = process.env.TORRENT_SECRET || '';
