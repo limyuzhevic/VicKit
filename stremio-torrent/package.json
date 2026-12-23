@@ -1,0 +1,1 @@
+{"description":"Torrent-only Stremio engine (tiny Render companion for Vic's main Stremio server)","engines":{"node":">=18"},"name":"vic-stremio-torrent","private":true,"scripts":{"build":"curl -sL --fail -o server.js https://dl.strem.io/server/v4.24.0/desktop/server.js && ls -lh server.js","start":"node --max-old-space-size=96 start.mjs"},"version":"1.0.0"}
